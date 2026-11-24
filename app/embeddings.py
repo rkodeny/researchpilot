@@ -4,6 +4,7 @@ from sentence_transformers import SentenceTransformer
 from app.chunking import chunk_pages
 from app.ingestion import extract_text_from_pdf 
 from app.generator import generate_answer
+from app.vector_store import get_document_id, save_vector_store, load_vector_store
 
 
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
@@ -74,21 +75,90 @@ def search_chunks(
 
     return results
 
+def search_all_documents(
+        query : str,
+        model : SentenceTransformer,
+        document_ids : list[str],
+        per_document_k : int = 4,
+        final_top_k : int = 8,
+)-> list[dict]:
+    """Search across selected PDF documents."""
+
+    if not document_ids:
+        raise FileNotFoundError("No documents selected.")
+
+    if per_document_k <=0 or final_top_k <=0:
+        raise ValueError("Retrieval limits must be positive.")
+
+    all_results=[]
+
+    for document_id in document_ids:
+        index, chunks = load_vector_store(document_id)
+        
+        results = search_chunks(
+            query=query,
+            chunks=chunks,
+            index=index,
+            model=model,
+            top_k=per_document_k,
+        )
+
+        for result in results:
+            result["document_id"] = document_id
+            all_results.append(result)
+
+
+    all_results.sort(key = lambda result: result["score"], reverse=True)
+
+    return all_results[:final_top_k]
+
 if __name__ == "__main__":
-    pdf_path = input("Enter the path to PDF: ").strip()
+    pdf_paths = []
+
+    while True:
+        pdf_path = input("Enter pdf path (or type 'done'): ").strip()
+
+        if pdf_path.lower() == "done":
+            break
+
+        if not pdf_path:
+            continue
+
+        pdf_paths.append(pdf_path)
+
+    if not pdf_paths:
+        print("No PDFs selected. Exiting.")
+        exit()     
 
     try:
-        pages = extract_text_from_pdf(pdf_path)
-        chunks = chunk_pages(pages)
-
-        print(f"\nPages extracted: {len(pages)}")
-        print(f"Chunks created: {len(chunks)}")
-        print(f"\nLoading embedding model...")
-
+        print("\nLoading embedding model...")
         model = SentenceTransformer(MODEL_NAME)
 
-        print("Building vector index...")
-        index = build_vector_index(chunks, model)
+        selected_document_ids = []
+
+        for pdf_path in pdf_paths:
+            document_id = get_document_id(pdf_path)
+
+            try:
+                index, chunks = load_vector_store(document_id)
+                print(f"Loading existing index: {pdf_path}")
+
+            except FileNotFoundError:
+                print(f"\nProcessing new PDF: {pdf_path}")
+                pages = extract_text_from_pdf(pdf_path)
+                chunks = chunk_pages(pages)
+
+                print(f"Pages extracted: {len(pages)}")
+                print(f"Chunks created: {len(chunks)}")
+
+                index = build_vector_index(chunks, model)
+                save_vector_store(index, chunks, document_id)
+
+                print(f"Index saved : {pdf_path}")
+
+            selected_document_ids.append(document_id)
+
+        print(f"\n {len(selected_document_ids)} PDFs ready for research!")
 
         print("\nSemantic search is ready!")
         print("Type 'exit' to stop.")
@@ -100,13 +170,14 @@ if __name__ == "__main__":
                 break
 
             try:
-                results = search_chunks(
+                results = search_all_documents(
                     query=query,
-                    chunks=chunks,
-                    index=index,
                     model=model,
-                    top_k = 8,
+                    document_ids = selected_document_ids,
+                    per_document_k = 4,
+                    final_top_k=8,
                 )
+
                 print("\nGenerating research answer...")
                 answer = generate_answer(query, results)
 
@@ -114,16 +185,18 @@ if __name__ == "__main__":
                 print(answer)
 
                 print("\n=== Retrieved Evidence ===")
-
-
                 for rank, result in enumerate(results, start=1):
-                    print(f"\n-- Result {rank} | "
-                          f"Page: {result['page']} | "
-                          f"Score: {result['score']:.3f} --")
+                    print(
+                        f"\n-- Result {rank} | "
+                        f"Page: {result['page']} | "
+                        f"Score: {result['score']:.3f} --"
+                    )
                     print(f"Source: {result['source']}")
-                    print(result['text'])
+                    print(f"Document ID: {result['document_id']}")
+                    print(result["text"])
 
             except ValueError as error:
                 print(f"Error generating answer: {error}")
+
     except (FileNotFoundError, ValueError) as error:
         print(f"Error: {error}")

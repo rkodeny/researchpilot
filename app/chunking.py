@@ -24,7 +24,7 @@ def chunk_text(
     current_section = []
 
     for line in text.splitlines():
-        if line.startswith("#") and current_section:
+        if line.lstrip().startswith("#") and current_section:
             sections.append("\n".join(current_section).strip())
             current_section = []
 
@@ -42,13 +42,13 @@ def chunk_text(
         lines = section.splitlines()
         heading = ""
 
-        if lines[0].startswith("#"):
+        if lines[0].lstrip().startswith("#"):
             heading = lines[0].strip()
             body = "\n".join(lines[1:]).strip()
         else:
             body = section
 
-        if not body:
+        if not body or len(body.split()) < 10:
             continue
 
         sentences = sent_tokenize(body.replace("\n", " "))
@@ -108,6 +108,8 @@ def chunk_pages(
         )
 
         for chunk_number, text in  enumerate(page_chunks, start = 1):
+            if len(text.split()) < 20:
+                continue
             all_chunks.append({
                 "chunk_id" : len(all_chunks),
                 "source" : page["source"],
@@ -128,10 +130,11 @@ if __name__ == "__main__":
         print(f"\nPages extracted: {len(pages)}")
         print(f"Chunks created: {len(chunks)}")
 
-        for chunk in chunks[:3]:
-            print(f"\n-- Chunk {chunk['chunk_id']} |"
-                  f"Page {chunk['page']} ---")
-            print(chunk["text"][:300])
+        for chunk in chunks:
+            if "Exploring the limits" not in chunk["text"]:
+                if "pre-training" in chunk["text"].lower():
+                    print(f"\nPage: {chunk['page']}")
+                    print(chunk["text"][:500])
 
     except (FileNotFoundError, ValueError) as error:
         print(f"Error: {error}")
