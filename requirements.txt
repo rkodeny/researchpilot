@@ -6,3 +6,4 @@ google-genai
 python-dotenv
 nltk
 pymupdf4llm
+rank-bm25

@@ -8,11 +8,68 @@ load_dotenv()
 
 MODEL_NAME = "gemini-3.6-flash"
 
+def rewrite_query(
+        query : str,
+        conversation_history : list[dict],
+)-> str:
+
+    """Rewrite follow-up questions into standalone search questions."""
+
+    if not conversation_history:
+        return query
+
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is missing.")
+
+    client = genai.Client(api_key=api_key)
+
+    history = "\n".join(f"{item['role']}: {item['content']}"
+                        for item in conversation_history[-6:])
+
+    prompt = f"""
+    You are a search query rewriting assistant.
+        
+    Rewrite the latest user question into a standalone question 
+    using the conversation history.
+        
+    Rules:
+    1. Resolve refrence such as "it", "they", and "its".
+    2. Preserve the original meaning.
+    3. Do not answer the question.
+    4. If already standalone, return it unchanged.
+
+    Convesation History:
+    {history}
+
+    Latest question:
+    {query}
+
+    Rewritten question:
+    """
+    response = client.models.generate_content(
+            model = MODEL_NAME,
+            contents = prompt,
+        )
+
+    if not response.text:
+        return query
+
+    return response.text.strip()
+    
 def generate_answer(
         query: str,
         retrieved_chunks: list[dict],
+        conversation_history: list[dict] = None,
 )-> str:
     """Generate an answer grounded in retrieved research passages."""
+
+    conversation_history = conversation_history or []
+
+    history = "\n".join(
+        f"{item['role']} : {item['content']}"
+          for item in conversation_history[-6:]
+          )
 
     if not query.strip():
         raise ValueError("Query cannot be empty.")
@@ -68,6 +125,9 @@ def generate_answer(
             - Organize important findings into clear sections or bullet points.
             - Explain how the findings relate to the question.
             - End with a short conclusion when appropriate.
+
+            CONVERSATION HISTORY:
+            {history}
 
             USER QUESTION:
             {query}
