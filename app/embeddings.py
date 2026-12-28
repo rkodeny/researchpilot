@@ -5,7 +5,7 @@ from rank_bm25 import BM25Okapi
 from sentence_transformers import SentenceTransformer
 from app.chunking import chunk_pages
 from app.ingestion import extract_text_from_pdf 
-from app.generation import generate_answer, rewrite_query 
+from app.generation import generate_answer
 from app.vector_store import get_document_id, save_vector_store, load_vector_store
 
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
@@ -35,10 +35,21 @@ def build_vector_index(
 
     return index 
 
+def build_bm25_index(chunks: list[dict]):
+    """Build a BM25 keyword index for document chunks."""
+
+    def tokenize(text):
+        return re.findall(r"\b\w+\b", text.lower())
+    
+    corpus = [tokenize(chunk["text"]) for chunk in chunks]
+
+    return BM25Okapi(corpus)
+
 def search_chunks(
         query : str,
         chunks : list[dict],
         index,
+        bm25,
         model :SentenceTransformer,
         top_k : int = 10,
 ) -> list[dict]:
@@ -53,7 +64,7 @@ def search_chunks(
     if top_k <= 0:
         raise ValueError("top_k must be positive")
 
-    # 1. Semantic search using FAISS
+    # Semantic search using FAISS
     query_embedding = model.encode(
         [query],
         convert_to_numpy = True,
@@ -65,19 +76,16 @@ def search_chunks(
     candidate_k = min(top_k * 3, len(chunks))
     semantic_scores, semantic_indices = index.search(query_embedding, candidate_k)
 
-    # 2. Keyword search using BM25
-    def tokenize(text):
-        return re.findall(r"\b\w+\b", text.lower())
-
-    corpus = [tokenize(chunk['text']) for chunk in chunks]
-    bm25 = BM25Okapi(corpus)
-
-    query_tokens = tokenize(query)
+    query_tokens = re.findall(r"\b\w+\b", query.lower())
     bm25_scores = bm25.get_scores(query_tokens)
 
-    bm25_indices = np.argsort(bm25_scores)[::-1][:candidate_k]
+    bm25_indices = np.argsort(bm25_scores)[::-1]
+    bm25_indices = [
+        idx for idx in bm25_indices
+        if bm25_scores[idx] > 0
+    ][:candidate_k]
 
-    # 3. Combine rankings using Reciprocal Rank Fusion (RRF)
+    # Combine rankings using Reciprocal Rank Fusion (RRF)
     rrf_scores = {}
     semantic_score_map = {}
     bm25_score_map = {}
@@ -89,16 +97,27 @@ def search_chunks(
             continue
 
         idx = int(idx)
-        rrf_scores[idx] = rrf_scores.get(idx, 0) + 1 / (60 + rank)
+        rrf_scores[idx] = rrf_scores.get(idx, 0) + 0.7 / (60 + rank)
         semantic_score_map[idx] = float(score)
 
     for rank, idx in enumerate(bm25_indices, start=1):
         idx = int(idx)
-        rrf_scores[idx] = rrf_scores.get(idx, 0) + 1 / (60 + rank)
+        rrf_scores[idx] = rrf_scores.get(idx, 0) + 1.3 / (60 + rank)
         bm25_score_map[idx] = float(bm25_scores[idx])
 
+    print("\n--- BM25 Top Results ---")
+    for idx in bm25_indices[:4]:
+        print(f"Score: {bm25_scores[idx]:.3f} | {chunks[idx]['text'][:150]}")
 
-    # 4. Return the highest-ranked combined results
+    print("\n--- Semantic Top Results ---")
+    for score, idx in zip(semantic_scores[0][:4], semantic_indices[0][:4]):
+        if idx >= 0:
+            print(
+                f"Score: {score:.3f} | "
+                f"{chunks[int(idx)]['text'][:150]}"
+            )
+
+    # Return the highest-ranked combined results
     ranked_indices = sorted(
         rrf_scores,
         key=rrf_scores.get,
@@ -116,30 +135,47 @@ def search_chunks(
 
     return results
 
+def load_search_resources(document_ids: list[str]):
+    """Load document search resources once."""
+    resources = {}
+
+    for document_id in document_ids:
+        index, chunks = load_vector_store(document_id)
+        bm25 = build_bm25_index(chunks)
+
+        resources[document_id] = {
+            "index": index,
+            "chunks": chunks,
+            "bm25": bm25,
+        }
+
+    return resources
+
 def search_all_documents(
         query : str,
         model : SentenceTransformer,
-        document_ids : list[str],
+        resources : dict,
         per_document_k : int = 6,
         final_top_k : int = 12,
 )-> list[dict]:
-    """Search across selected PDF documents."""
 
-    if not document_ids:
-        raise FileNotFoundError("No documents selected.")
+    if not query.strip():
+        raise ValueError("Query cannot be empty.")
 
+    if not resources:
+        raise ValueError("No documents loaded.")
+    
     if per_document_k <=0 or final_top_k <=0:
         raise ValueError("Retrieval limits must be positive.")
 
     all_results=[]
 
-    for document_id in document_ids:
-        index, chunks = load_vector_store(document_id)
-        
+    for document_id, resource in resources.items():
         results = search_chunks(
             query=query,
-            chunks=chunks,
-            index=index,
+            chunks=resource["chunks"],
+            index=resource["index"],
+            bm25 = resource["bm25"],
             model=model,
             top_k=per_document_k,
         )
@@ -152,6 +188,61 @@ def search_all_documents(
     all_results.sort(key = lambda result: result["score"], reverse=True)
 
     return all_results[:final_top_k]
+
+def process_pdf(pdf_path: str, model: SentenceTransformer):
+    """Process a PDF or load its existing vector store."""
+
+    document_id = get_document_id(pdf_path)
+
+    try:
+        index, chunks = load_vector_store(document_id)
+        print(f"Loading existing index: {pdf_path}")
+
+    except FileNotFoundError:
+        pages = extract_text_from_pdf(pdf_paths)
+        chunks = chunk_pages(pages)
+
+        if not chunks:
+            raise ValueError(f"No text could be extracted from {pdf_path}")
+
+        index = build_vector_index(chunks, model)
+        save_vector_store(index, chunks, document_id)
+
+    bm25 = build_bm25_index(chunks)
+
+    return {
+        "document_id": document_id,
+        "index": index,
+        "chunks": chunks,
+        "bm25": bm25,
+    }
+
+def answer_question(
+        query: str,
+        model: SentenceTransformer,
+        resources: dict,
+        conversation_history: list=None,
+):
+    """Retrieve evidence and generate a research answer."""
+
+    results = search_all_documents(
+        query = query,
+        model = model,
+        resources = resources,
+        per_document_k = 4,
+        final_top_k = 8,
+    )
+
+    if not results:
+        raise ValueError("No relevant evidence found.")
+
+    answer = generate_answer(
+        query,
+        results,
+        conversation_history or [],
+    )
+
+    return answer, results
 
 if __name__ == "__main__":
     pdf_paths = []
@@ -206,6 +297,8 @@ if __name__ == "__main__":
 
         conversation_history = []
 
+        resources = load_search_resources(selected_document_ids)
+
         while True:
             query = input("\nAsk a question: ").strip()
 
@@ -213,12 +306,12 @@ if __name__ == "__main__":
                 break
 
             try:
-                search_query = rewrite_query(query, conversation_history)
+                search_query = query
 
                 results = search_all_documents(
                     query = search_query,
                     model=model,
-                    document_ids = selected_document_ids,
+                    resources = resources,
                     per_document_k = 4,
                     final_top_k=8,
                 )
@@ -244,11 +337,13 @@ if __name__ == "__main__":
                     print(
                         f"\n-- Result {rank} | "
                         f"Page: {result['page']} | "
-                        f"Score: {result['score']:.3f} --"
                     )
+                    print(f"RRF Score: {result['score']:.4f}")
+                    print(f"Semantic Score: {result['semantic_score']}")
+                    print(f"BM25 Score: {result['bm25_score']}")
                     print(f"Source: {result['source']}")
                     print(f"Document ID: {result['document_id']}")
-                    print(result["text"])
+                    print(f"Text: {result['text']}")
 
             except ValueError as error:
                 print(f"Error generating answer: {error}")
