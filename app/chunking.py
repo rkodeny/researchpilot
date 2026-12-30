@@ -1,7 +1,7 @@
 from app.ingestion import extract_text_from_pdf
 from nltk.tokenize import sent_tokenize
 
-
+# split long text to fit in desired chunk size 
 def split_long_sentence(sentence: str, max_size: int) -> list[str]:
     """split oversized sentences without losing words."""
     words = sentence.split()
@@ -22,6 +22,8 @@ def split_long_sentence(sentence: str, max_size: int) -> list[str]:
 
     return parts
 
+# verify valid chunk size and preserve context in next chunk using overlap text size
+# find out heading and mention them when chunk body when content is related to it
 def chunk_text(
     text: str,
     chunk_size: int = 1000,
@@ -84,6 +86,7 @@ def chunk_text(
 
         current = []
 
+# save chunks when retrieved and matches specification
         def save_chunk(sentence_list):
             content = " ".join(sentence_list).strip()
 
@@ -136,7 +139,7 @@ def chunk_pages(
             chunk_size = chunk_size,
             overlap = overlap 
         )
-
+# enumerate : keeps both chunk_number and text assigned together as metadata using dictionary
         for chunk_number, text in  enumerate(page_chunks, start = 1):
             all_chunks.append({
                 "chunk_id" : len(all_chunks),

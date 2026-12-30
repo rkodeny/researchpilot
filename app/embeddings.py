@@ -10,6 +10,13 @@ from app.vector_store import get_document_id, save_vector_store, load_vector_sto
 
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 
+# after chunks are made vector index embeddings are made that are mathematical representation of the text
+# it improves efficency and reuseablity.
+
+# we are using 2 types of searching algorithms here:
+# Technique                 	Purpose
+# FAISS semantic search	- Finds passages with similar meaning
+# BM25 keyword search	- Finds exact terminology and technical keywords
 def build_vector_index(
         chunks : list[dict],
         model : SentenceTransformer,
@@ -45,6 +52,7 @@ def build_bm25_index(chunks: list[dict]):
 
     return BM25Okapi(corpus)
 
+# when index are created now we use them to retrive relevant chunks using both searching algo together 
 def search_chunks(
         query : str,
         chunks : list[dict],
@@ -199,7 +207,7 @@ def process_pdf(pdf_path: str, model: SentenceTransformer):
         print(f"Loading existing index: {pdf_path}")
 
     except FileNotFoundError:
-        pages = extract_text_from_pdf(pdf_paths)
+        pages = extract_text_from_pdf(pdf_path)
         chunks = chunk_pages(pages)
 
         if not chunks:

@@ -2,7 +2,7 @@
 from pathlib import Path
 import pymupdf4llm
 
-
+# function to verify & access valid pdf file
 def extract_text_from_pdf(pdf_path: str) -> list[dict]:
     path = Path(pdf_path)
 
@@ -19,6 +19,7 @@ def extract_text_from_pdf(pdf_path: str) -> list[dict]:
 
     pages = []
 
+# iterate through extracted pages and prepare text, text meta data for further use case
     for page_data in extracted_pages:
         text = page_data["text"].strip()
 
