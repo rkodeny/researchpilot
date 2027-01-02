@@ -1,0 +1,16 @@
+MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+
+CHUNK_SIZE = 220
+CHUNK_OVERLAP = 30
+
+PIPELINE_VERSION = "2.0"
+
+RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
+RERANK_CANDIDATES = 20
+FINAL_TOP_K = 10
+
+MMR_LAMBDA = 0.7 
+
+CONTEXT_WINDOW = 1
+MAX_CONTEXT_TOKENS = 3000

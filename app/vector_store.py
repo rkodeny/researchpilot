@@ -3,9 +3,31 @@ import json
 import hashlib
 from pathlib import Path
 
+from app.config import (
+    MODEL_NAME,
+    CHUNK_SIZE,
+    CHUNK_OVERLAP,
+    PIPELINE_VERSION,
+)
+
 import faiss
 
-STORE_DIR = Path("storage")
+def get_pipeline_id() ->str:
+    """Generate a unique identifier for the pipeline confihuration."""
+
+    config = {
+        "model": MODEL_NAME,
+        "chunk_size": CHUNK_SIZE,
+        "overlap": CHUNK_OVERLAP,
+        "version": PIPELINE_VERSION,
+    }
+
+    config_string = json.dumps(config, sort_keys=True)
+
+    return hashlib.sha256(config_string.encode("utf-8")).hexdigest()[:16]
+
+
+STORE_DIR = Path("storage") / get_pipeline_id()
 
 
 def get_document_id(pdf_path: str) -> str:

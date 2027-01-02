@@ -3,10 +3,14 @@ import numpy as np
 import re 
 from rank_bm25 import BM25Okapi
 from sentence_transformers import SentenceTransformer
+from app.config import MODEL_NAME, RERANK_CANDIDATES, FINAL_TOP_K
 from app.chunking import chunk_pages
 from app.ingestion import extract_text_from_pdf 
 from app.generation import generate_answer
 from app.vector_store import get_document_id, save_vector_store, load_vector_store
+from app.reranker import rerank_chunks
+from app.diversity import select_diverse_chunks
+from app.context import build_context
 
 MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 
@@ -52,13 +56,30 @@ def build_bm25_index(chunks: list[dict]):
 
     return BM25Okapi(corpus)
 
+def embed_query(
+        query: str,
+        model: SentenceTransformer,
+) -> np.ndarray:
+    """Generate a normalised query embedding once."""
+
+    if not query.strip():
+        raise ValueError("Query cannot be empty.")
+
+    embedding = model.encode(
+        [query],
+        convert_to_numpy = True,
+        normalize_embeddings = True,
+    )
+
+    return np.asarray(embedding, dtype = np.float32)
+
 # when index are created now we use them to retrive relevant chunks using both searching algo together 
 def search_chunks(
         query : str,
         chunks : list[dict],
         index,
         bm25,
-        model :SentenceTransformer,
+        query_embedding: np.ndarray,
         top_k : int = 10,
 ) -> list[dict]:
     """Retrieve chunks using hybrid FAISS and BM25 search."""
@@ -71,15 +92,6 @@ def search_chunks(
 
     if top_k <= 0:
         raise ValueError("top_k must be positive")
-
-    # Semantic search using FAISS
-    query_embedding = model.encode(
-        [query],
-        convert_to_numpy = True,
-        normalize_embeddings = True,
-    )
-
-    query_embedding = np.asarray(query_embedding, dtype=np.float32)
 
     candidate_k = min(top_k * 3, len(chunks))
     semantic_scores, semantic_indices = index.search(query_embedding, candidate_k)
@@ -160,31 +172,36 @@ def load_search_resources(document_ids: list[str]):
     return resources
 
 def search_all_documents(
-        query : str,
-        model : SentenceTransformer,
-        resources : dict,
-        per_document_k : int = 6,
-        final_top_k : int = 12,
-)-> list[dict]:
+    query: str,
+    model: SentenceTransformer,
+    resources: dict,
+    per_document_k: int = 6,
+    final_top_k: int = 12,
+) -> list[dict]:
+    """Perform hybrid retrieval using a shared query embedding."""
 
     if not query.strip():
         raise ValueError("Query cannot be empty.")
 
     if not resources:
         raise ValueError("No documents loaded.")
-    
-    if per_document_k <=0 or final_top_k <=0:
+
+    if per_document_k <= 0 or final_top_k <= 0:
         raise ValueError("Retrieval limits must be positive.")
 
-    all_results=[]
+    # Generate embedding once for all documents
+    query_embedding = embed_query(query, model)
+
+    all_results = []
 
     for document_id, resource in resources.items():
+
         results = search_chunks(
             query=query,
             chunks=resource["chunks"],
             index=resource["index"],
-            bm25 = resource["bm25"],
-            model=model,
+            bm25=resource["bm25"],
+            query_embedding=query_embedding,
             top_k=per_document_k,
         )
 
@@ -192,8 +209,10 @@ def search_all_documents(
             result["document_id"] = document_id
             all_results.append(result)
 
-
-    all_results.sort(key = lambda result: result["score"], reverse=True)
+    all_results.sort(
+        key=lambda result: result["score"],
+        reverse=True
+    )
 
     return all_results[:final_top_k]
 
@@ -231,27 +250,45 @@ def answer_question(
         resources: dict,
         conversation_history: list=None,
 ):
-    """Retrieve evidence and generate a research answer."""
+    """Retrieve, rerank and generate an evidence-grounded answer."""
 
-    results = search_all_documents(
+    candidates = search_all_documents(
         query = query,
         model = model,
         resources = resources,
-        per_document_k = 4,
-        final_top_k = 8,
+        per_document_k = RERANK_CANDIDATES,
+        final_top_k = RERANK_CANDIDATES,
+    )
+
+    reranked = rerank_chunks(
+        query = query,
+        chunks = candidates,
+        top_k = FINAL_TOP_K,
+    )
+
+    selected_chunks = select_diverse_chunks(
+        chunks = reranked,
+        resources = resources,
+        top_k = FINAL_TOP_K
+    )
+
+    result = build_context(
+        selected_chunks = selected_chunks,
+        resources = resources,
     )
 
     if not results:
-        raise ValueError("No relevant evidence found.")
+        raise ValueError("No evidence found.")
 
     answer = generate_answer(
         query,
         results,
         conversation_history or [],
-    )
+        )
 
     return answer, results
 
+    
 if __name__ == "__main__":
     pdf_paths = []
 
@@ -263,7 +300,6 @@ if __name__ == "__main__":
 
         if not pdf_path:
             continue
-
         pdf_paths.append(pdf_path)
 
     if not pdf_paths:
